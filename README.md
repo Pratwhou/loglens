@@ -1,7 +1,7 @@
 # loglens
 
 [![CI](https://github.com/Pratwhou/loglens/actions/workflows/ci.yml/badge.svg)](https://github.com/Pratwhou/loglens/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Java](https://img.shields.io/badge/Java-17%2B-ED8B00.svg)](https://adoptium.net/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](build.sh)
 
@@ -45,4 +45,4 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and check open
 
 ## License
 
-MIT © 2026 Pratwhou
+GNU AGPLv3 © 2026 Pratwhou — see [LICENSE](LICENSE). Open-source contributions are welcome; derivative works and modified hosted services must remain open source under AGPLv3.
