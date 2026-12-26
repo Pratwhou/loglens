@@ -4,13 +4,17 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +38,18 @@ public final class LogParser {
     private static final Pattern EXCEPTION_HEADER = Pattern.compile(
             "^[A-Za-z_$][A-Za-z0-9_.$]*(?:Exception|Error|Throwable)(?::.*)?$"
     );
+    // Apache/Nginx Common and Combined formats. Possessive quoted strings keep long escaped requests off the stack.
+    private static final String QUOTED = "\"((?>\\\\.|[^\"\\\\]++)*+)\"";
+    private static final Pattern ACCESS_LOG = Pattern.compile(
+            "^(\\S+) (\\S+) (.+?) \\[(\\d{2}/[A-Za-z]{3}/\\d{4}:\\d{2}:\\d{2}:\\d{2} [+-]\\d{4})\\] "
+                    + QUOTED + " (\\d{3}) (\\d+|-)"
+                    + "(?: " + QUOTED + " " + QUOTED + ")?"
+                    + "(?:\\s+(.*))?$"
+    );
+    private static final Pattern REQUEST_LINE = Pattern.compile("^([A-Z]+) (\\S+)(?: HTTP/\\d(?:\\.\\d)?)?$");
+    private static final DateTimeFormatter ACCESS_TS = DateTimeFormatter
+            .ofPattern("dd/MMM/uuuu:HH:mm:ss xx", Locale.US)
+            .withResolverStyle(ResolverStyle.STRICT);
     private static final DateTimeFormatter SPACE_TS =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss[.SSS]");
 
@@ -110,22 +126,20 @@ public final class LogParser {
             String msg = slf.group(4).trim();
             Map<String, String> fields = new LinkedHashMap<>();
             if (thread != null) fields.put("thread", thread);
-            Matcher kv = LOGFMT_PAIR.matcher(msg);
-            while (kv.find()) {
-                fields.put(kv.group(1), kv.group(3) != null ? unescape(kv.group(3)) : kv.group(2));
-            }
+            fields.putAll(parsePairs(msg));
             Double latency = extractLatency(fields, msg);
             String traceId = firstOf(fields, "trace_id", "traceId", "request_id", "requestId", "req_id");
             if (traceId == null) traceId = extractRegex(TRACE_INLINE, msg);
             return new Builder(ts, level, msg, fields, line, latency, traceId, lineNo);
         }
 
-        // logfmt fallback when at least 2 key=value pairs exist
-        Map<String, String> kvFields = new LinkedHashMap<>();
-        Matcher kv = LOGFMT_PAIR.matcher(line);
-        while (kv.find()) {
-            kvFields.put(kv.group(1), kv.group(3) != null ? unescape(kv.group(3)) : kv.group(2));
+        Matcher access = ACCESS_LOG.matcher(line);
+        if (access.matches()) {
+            return parseAccessLine(access, line, lineNo);
         }
+
+        // logfmt fallback when at least 2 key=value pairs exist
+        Map<String, String> kvFields = parsePairs(line);
         if (kvFields.size() >= 2 && (kvFields.containsKey("level") || kvFields.containsKey("msg") || kvFields.containsKey("ts") || kvFields.containsKey("time"))) {
             Instant ts = parseInstant(firstOf(kvFields, "ts", "time", "timestamp"));
             String level = firstOf(kvFields, "level", "severity", "lvl");
@@ -138,6 +152,56 @@ public final class LogParser {
 
         Map<String, String> empty = new LinkedHashMap<>();
         return new Builder(null, "INFO", line, empty, line, extractLatency(empty, line), extractRegex(TRACE_INLINE, line), lineNo);
+    }
+
+    private static Builder parseAccessLine(Matcher access, String line, long lineNo) {
+        // Only named key=value pairs after the standard columns count: a bare number has no known unit.
+        Map<String, String> fields = new LinkedHashMap<>(parsePairs(Objects.requireNonNullElse(access.group(10), "")));
+        Double latency = extractLatency(fields, "");
+        fields.put("host", access.group(1));
+        fields.put("status", access.group(6));
+        fields.put("bytes", "-".equals(access.group(7)) ? "0" : access.group(7));
+        if (access.group(8) != null) {
+            fields.put("referrer", unescape(access.group(8)));
+            fields.put("userAgent", unescape(access.group(9)));
+        }
+        String request = unescape(access.group(5));
+        Matcher requestLine = REQUEST_LINE.matcher(request);
+        if (requestLine.matches()) {
+            String path = requestLine.group(2).split("\\?", 2)[0];
+            fields.put("method", requestLine.group(1));
+            fields.put("path", path);
+            request = requestLine.group(1) + " " + path;
+        }
+        Builder builder = new Builder(parseAccessTime(access.group(4)), levelForStatus(access.group(6)),
+                request + " " + access.group(6), fields, line, latency, extractRegex(TRACE_INLINE, line), lineNo);
+        builder.accessLog = true;
+        return builder;
+    }
+
+    private static Instant parseAccessTime(String raw) {
+        try {
+            return OffsetDateTime.parse(raw, ACCESS_TS).toInstant();
+        } catch (DateTimeParseException impossibleDate) {
+            return null;
+        }
+    }
+
+    private static String levelForStatus(String status) {
+        return switch (status.charAt(0)) {
+            case '5' -> "ERROR";
+            case '4' -> "WARN";
+            default -> "INFO";
+        };
+    }
+
+    private static Map<String, String> parsePairs(String text) {
+        Map<String, String> pairs = new LinkedHashMap<>();
+        Matcher kv = LOGFMT_PAIR.matcher(text);
+        while (kv.find()) {
+            pairs.put(kv.group(1), kv.group(3) != null ? unescape(kv.group(3)) : kv.group(2));
+        }
+        return pairs;
     }
 
     static Map<String, String> parseFlatJsonObject(String json) {
@@ -313,6 +377,7 @@ public final class LogParser {
         final Double latencyMs;
         final String traceId;
         final long lineNumber;
+        boolean accessLog;
 
         Builder(Instant ts, String level, String message, Map<String, String> fields,
                 String firstLine, Double latencyMs, String traceId, long lineNumber) {
@@ -327,7 +392,7 @@ public final class LogParser {
         }
 
         LogRecord build() {
-            return new LogRecord(ts, level, message, Map.copyOf(fields), List.copyOf(rawLines), latencyMs, traceId, lineNumber);
+            return new LogRecord(ts, level, message, Map.copyOf(fields), List.copyOf(rawLines), latencyMs, traceId, lineNumber, accessLog);
         }
     }
 }

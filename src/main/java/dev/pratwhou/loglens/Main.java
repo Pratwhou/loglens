@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 
 public final class Main {
@@ -106,6 +107,15 @@ public final class Main {
                 System.out.printf(Locale.ROOT,
                         "Latency (n=%d): min=%.1fms avg=%.1fms p50=%.1fms p95=%.1fms p99=%.1fms max=%.1fms%n",
                         l.count(), l.min(), l.avg(), l.p50(), l.p95(), l.p99(), l.max());
+            }
+            if (!report.statusCounts().isEmpty()) {
+                System.out.println("HTTP status: " + report.statusCounts());
+            }
+            if (!report.topPaths().isEmpty()) {
+                System.out.println("\nTop paths:");
+                for (SummaryAnalyzer.PathCount p : report.topPaths()) {
+                    System.out.printf(Locale.ROOT, "  %4dx  %s%n", p.count(), p.path());
+                }
             }
             if (!report.topErrors().isEmpty()) {
                 System.out.println("\nTop warnings/errors:");
@@ -275,6 +285,7 @@ public final class Main {
                     "{\"count\":%d,\"min\":%.2f,\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"p99\":%.2f,\"max\":%.2f}",
                     l.count(), l.min(), l.avg(), l.p50(), l.p95(), l.p99(), l.max()));
         }
+        appendAccessJson(sb, report);
         sb.append(",\"topErrors\":[");
         for (int j = 0; j < report.topErrors().size(); j++) {
             SummaryAnalyzer.ErrorGroup g = report.topErrors().get(j);
@@ -285,6 +296,24 @@ public final class Main {
         }
         sb.append("]}");
         return sb.toString();
+    }
+
+    // Omitted without access log records, so summaries of other formats keep their shape.
+    private static void appendAccessJson(StringBuilder sb, SummaryAnalyzer.SummaryReport report) {
+        if (!report.statusCounts().isEmpty()) {
+            sb.append(",\"statusCounts\":{");
+            sb.append(report.statusCounts().entrySet().stream()
+                    .map(e -> "\"" + jsonEsc(e.getKey()) + "\":" + e.getValue())
+                    .collect(Collectors.joining(",")));
+            sb.append('}');
+        }
+        if (!report.topPaths().isEmpty()) {
+            sb.append(",\"topPaths\":[");
+            sb.append(report.topPaths().stream()
+                    .map(p -> "{\"path\":\"" + jsonEsc(p.path()) + "\",\"count\":" + p.count() + "}")
+                    .collect(Collectors.joining(",")));
+            sb.append(']');
+        }
     }
 
     private static String formatRecordsJson(List<LogRecord> records) {

@@ -5,7 +5,7 @@
 [![Java](https://img.shields.io/badge/Java-17%2B-ED8B00.svg)](https://adoptium.net/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](build.sh)
 
-Zero-dependency Java 17+ CLI for instant log triage: auto-detects **NDJSON**, **logfmt**, and **SLF4J/Logback** logs, keeps multi-line stacktraces attached, collapses duplicate errors into normalized signatures, computes latency percentiles (`p50`/`p95`/`p99`), and correlates requests across multiple service logs with `Δms` hop deltas.
+Zero-dependency Java 17+ CLI for instant log triage: auto-detects **NDJSON**, **logfmt**, **SLF4J/Logback**, and **Apache/Nginx access** logs, keeps multi-line stacktraces attached, collapses duplicate errors into normalized signatures, computes latency percentiles (`p50`/`p95`/`p99`), and correlates requests across multiple service logs with `Δms` hop deltas.
 
 ## Build & Run
 
@@ -40,6 +40,12 @@ java -jar build/loglens.jar trace req-abc123 edge.log api.log worker.log
 # Follow a growing log file with ANSI severity highlighting
 java -jar build/loglens.jar tail app.log --poll-ms 200
 ```
+
+## Access logs
+
+Common and Combined Log Format lines are detected automatically. `summary` adds HTTP status counts and the top paths (query strings removed, limited by `--top`). Status 5xx counts as `ERROR`, 4xx as `WARN`, anything else as `INFO`. `filter --field` accepts `host`, `method`, `path`, `status`, `bytes`, `referrer` and `userAgent`.
+
+Latency is read only from a named field after the standard columns, such as `latency_ms=25` or `duration=2s`. A bare number (nginx `$request_time`, Apache `%D` or `%T`) is ignored because the line does not say its unit.
 
 ## Contributing
 

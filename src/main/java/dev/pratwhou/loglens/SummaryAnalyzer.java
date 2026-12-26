@@ -21,13 +21,17 @@ public final class SummaryAnalyzer {
 
     public record LatencyStats(int count, double min, double avg, double p50, double p95, double p99, double max) {}
 
+    public record PathCount(String path, int count) {}
+
     public record SummaryReport(
             int totalRecords,
             Map<String, Integer> levelCounts,
             List<ErrorGroup> topErrors,
             LatencyStats latency,
             Map<String, Integer> timelineBuckets,
-            String sparkline
+            String sparkline,
+            Map<String, Integer> statusCounts,
+            List<PathCount> topPaths
     ) {}
 
     private SummaryAnalyzer() {}
@@ -38,6 +42,8 @@ public final class SummaryAnalyzer {
         Map<String, Long> errFirstLine = new HashMap<>();
         List<Double> latencies = new ArrayList<>();
         Map<Long, Integer> minuteBuckets = new TreeMap<>();
+        Map<String, Integer> statuses = new TreeMap<>();
+        Map<String, Integer> paths = new HashMap<>();
 
         for (LogRecord rec : records) {
             String lvl = rec.normalizedLevel();
@@ -53,6 +59,13 @@ public final class SummaryAnalyzer {
                 latencies.add(rec.latencyMs());
             }
 
+            // Only access logs: other formats may use "status" or "path" for something else.
+            if (rec.accessLog()) {
+                statuses.merge(rec.fields().get("status"), 1, Integer::sum);
+                String path = rec.fields().get("path");
+                if (path != null) paths.merge(path, 1, Integer::sum);
+            }
+
             if (rec.timestamp() != null) {
                 long epochMinute = rec.timestamp().getEpochSecond() / 60;
                 minuteBuckets.merge(epochMinute, 1, Integer::sum);
@@ -66,6 +79,13 @@ public final class SummaryAnalyzer {
                 .limit(Math.max(1, topN))
                 .toList();
 
+        List<PathCount> topPaths = paths.entrySet().stream()
+                .map(e -> new PathCount(e.getKey(), e.getValue()))
+                .sorted(Comparator.comparingInt(PathCount::count).reversed()
+                        .thenComparing(PathCount::path))
+                .limit(Math.max(1, topN))
+                .toList();
+
         LatencyStats latencyStats = computeLatency(latencies);
 
         Map<String, Integer> timeline = new LinkedHashMap<>();
@@ -74,7 +94,8 @@ public final class SummaryAnalyzer {
         }
         String spark = buildSparkline(new ArrayList<>(minuteBuckets.values()));
 
-        return new SummaryReport(records.size(), levels, topErrors, latencyStats, timeline, spark);
+        return new SummaryReport(records.size(), levels, topErrors, latencyStats, timeline, spark,
+                statuses, topPaths);
     }
 
     public static LatencyStats computeLatency(List<Double> values) {
