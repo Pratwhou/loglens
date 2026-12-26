@@ -3,6 +3,7 @@ package dev.pratwhou.loglens;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PrintStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPOutputStream;
 
 public final class LogLensTest {
     private static int passed = 0;
@@ -26,6 +28,8 @@ public final class LogLensTest {
         testFilterEngine();
         testTraceCorrelator();
         testCliEndToEnd();
+        testCliGzipInput();
+        testCliGzipIncompleteHeader();
         System.out.println("PASS: " + passed + " assertion groups completed successfully.");
     }
 
@@ -147,20 +151,69 @@ public final class LogLensTest {
                     {"ts":"2026-12-25T10:00:05Z","level":"error","msg":"fail 10.0.0.9","latency_ms":120,"trace_id":"req-1"}
                     """, StandardCharsets.UTF_8);
 
-            PrintStream origOut = System.out;
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            System.setOut(new PrintStream(buf, true, StandardCharsets.UTF_8));
-            int rc;
-            try {
-                rc = Main.run(new String[]{"summary", tmp.toString(), "--json"});
-            } finally {
-                System.setOut(origOut);
-            }
-            String out = buf.toString(StandardCharsets.UTF_8);
-            check(rc == 0, "cli summary exit 0");
-            check(out.contains("\"totalRecords\":2") && out.contains("<ip>"), "cli summary json output");
+            CliResult summary = runCli("summary", tmp.toString(), "--json");
+            check(summary.exitCode() == 0, "cli summary exit 0");
+            check(summary.output().contains("\"totalRecords\":2") && summary.output().contains("<ip>"),
+                    "cli summary json output");
         } finally {
             Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void testCliGzipInput() throws IOException {
+        Path gzipped = Files.createTempFile("loglens-test-", ".log.gz");
+        try {
+            try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(gzipped))) {
+                String line = "{\"level\":\"error\",\"msg\":\"caf\u00e9 failed\",\"trace_id\":\"req-gz\"}\n";
+                out.write(line.getBytes(StandardCharsets.UTF_8));
+            }
+            CliResult summary = runCli("summary", gzipped.toString(), "--json");
+            check(summary.exitCode() == 0 && summary.output().contains("\"totalRecords\":1"), "gzip summary");
+            CliResult filter = runCli("filter", gzipped.toString(), "--level", "ERROR");
+            check(filter.exitCode() == 0 && filter.output().contains("caf\u00e9 failed"), "gzip filter utf-8");
+            CliResult trace = runCli("trace", "req-gz", gzipped.toString());
+            check(trace.exitCode() == 0 && trace.output().contains("caf\u00e9 failed"), "gzip trace");
+
+            Files.writeString(gzipped, "not gzip data\n", StandardCharsets.UTF_8);
+            check(runCli("summary", gzipped.toString()).exitCode() == 2, "invalid gzip exit 2");
+        } finally {
+            Files.deleteIfExists(gzipped);
+        }
+    }
+
+    private static void testCliGzipIncompleteHeader() throws IOException {
+        byte[] empty = {};
+        byte[] cutHeader = {0x1f, (byte) 0x8b, 0x08};
+        Path gzipped = Files.createTempFile("loglens-test-", ".log.gz");
+        try {
+            for (byte[] content : List.of(empty, cutHeader)) {
+                Files.write(gzipped, content);
+                CliResult summary = runCli("summary", gzipped.toString());
+                String expected = "Error: Not a valid gzip file (empty or truncated header): " + gzipped;
+                check(summary.exitCode() == 2 && summary.errors().strip().equals(expected),
+                        "incomplete gzip header of " + content.length + " bytes, got: " + summary.errors().strip());
+            }
+        } finally {
+            Files.deleteIfExists(gzipped);
+        }
+    }
+
+    private record CliResult(int exitCode, String output, String errors) {}
+
+    private static CliResult runCli(String... args) {
+        PrintStream origOut = System.out;
+        PrintStream origErr = System.err;
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(buf, true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+        try {
+            int exitCode = Main.run(args);
+            return new CliResult(exitCode, buf.toString(StandardCharsets.UTF_8),
+                    errBuf.toString(StandardCharsets.UTF_8));
+        } finally {
+            System.setOut(origOut);
+            System.setErr(origErr);
         }
     }
 }

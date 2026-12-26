@@ -1,7 +1,9 @@
 package dev.pratwhou.loglens;
 
 import java.io.BufferedReader;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,9 +15,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 public final class Main {
     private static final String VERSION = "1.0.0";
+    private static final String GZIP_SUFFIX = ".gz";
 
     private static final String HELP = """
             loglens v%s — Zero-dependency Java 17+ streaming log analyzer
@@ -232,8 +236,23 @@ public final class Main {
             BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             return LogParser.readAll(reader);
         }
-        try (BufferedReader reader = Files.newBufferedReader(Path.of(pathStr), StandardCharsets.UTF_8)) {
+        boolean gzipped = pathStr.toLowerCase(Locale.ROOT).endsWith(GZIP_SUFFIX);
+        // The file stream is its own resource so it is closed even if the gzip header is rejected.
+        // The explicit strict decoder reports malformed UTF-8 as an error, as Files.newBufferedReader always has.
+        try (InputStream file = Files.newInputStream(Path.of(pathStr));
+             InputStream content = gzipped ? openGzip(file, pathStr) : file;
+             BufferedReader reader = new BufferedReader(
+                     new InputStreamReader(content, StandardCharsets.UTF_8.newDecoder()))) {
             return LogParser.readAll(reader);
+        }
+    }
+
+    private static InputStream openGzip(InputStream file, String pathStr) throws IOException {
+        try {
+            return new GZIPInputStream(file);
+        } catch (EOFException e) {
+            // The JDK gives this exception no message, which would print as "Error: null".
+            throw new IOException("Not a valid gzip file (empty or truncated header): " + pathStr, e);
         }
     }
 

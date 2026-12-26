@@ -23,6 +23,8 @@ This compiles with `--release 17`, runs the test suite, and outputs `build/logle
 
 ## Commands
 
+`summary`, `filter`, and `trace` decompress files whose names end in `.gz` (such as `app.log.gz`) automatically. Standard input and `tail` do not decompress.
+
 ```bash
 # Summarize levels, sparkline timeline, latency percentiles, and top error signatures
 java -jar build/loglens.jar summary app.log --top 10
