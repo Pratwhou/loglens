@@ -30,6 +30,9 @@ public final class LogLensTest {
         testCliEndToEnd();
         testCliGzipInput();
         testCliGzipIncompleteHeader();
+        testCombinedLogFormat();
+        testAccessLogVariants();
+        testCliAccessLogSummary();
         System.out.println("PASS: " + passed + " assertion groups completed successfully.");
     }
 
@@ -195,6 +198,72 @@ public final class LogLensTest {
             }
         } finally {
             Files.deleteIfExists(gzipped);
+        }
+    }
+
+    private static void testCombinedLogFormat() {
+        LogRecord rec = LogParser.parseSingle("203.0.113.7 - frank [10/Oct/2026:13:55:36 -0700] "
+                + "\"GET /api/items?page=2 HTTP/1.1\" 200 2326 \"https://example.com/start\" \"Agent \\\"quoted\\\"/1.0\"", 1);
+        check(Instant.parse("2026-10-10T20:55:36Z").equals(rec.timestamp()), "access timestamp with offset");
+        check("INFO".equals(rec.normalizedLevel()), "access 2xx level");
+        check("GET /api/items 200".equals(rec.message()), "access message, got: " + rec.message());
+        check("GET".equals(rec.fields().get("method")), "access method");
+        check("/api/items".equals(rec.fields().get("path")), "access path without query");
+        check("200".equals(rec.fields().get("status")), "access status");
+        check("2326".equals(rec.fields().get("bytes")), "access bytes");
+        check("https://example.com/start".equals(rec.fields().get("referrer")), "access referrer");
+        check("Agent \"quoted\"/1.0".equals(rec.fields().get("userAgent")), "access escaped quotes in agent");
+        check(rec.latencyMs() == null, "access without request time has no latency");
+    }
+
+    private static void testAccessLogVariants() {
+        LogRecord common = LogParser.parseSingle(
+                "2001:db8::1 - - [10/Oct/2026:13:55:36 +0000] \"POST /login HTTP/2.0\" 503 -", 1);
+        check("2001:db8::1".equals(common.fields().get("host")), "common log ipv6 host");
+        check("0".equals(common.fields().get("bytes")), "dash bytes means zero");
+        check("ERROR".equals(common.normalizedLevel()), "access 5xx level");
+        check(!common.fields().containsKey("userAgent"), "common log has no agent");
+
+        String prefix = "10.0.0.1 - - [10/Oct/2026:13:55:36 +0000] ";
+        LogRecord garbage = LogParser.parseSingle(prefix + "\"\\x16\\x03\\x01\" 400 157 \"-\" \"-\"", 1);
+        check("400".equals(garbage.fields().get("status")) && !garbage.fields().containsKey("path"),
+                "unparseable request line keeps status only");
+        check("WARN".equals(garbage.normalizedLevel()), "access 4xx level");
+        LogRecord escaped = LogParser.parseSingle(prefix + "\"" + "\\x00".repeat(20_000) + "\" 400 0", 1);
+        check("400".equals(escaped.fields().get("status")), "very long escaped request");
+
+        String request = prefix + "\"GET /slow?time=9 HTTP/1.1\" 200 5 \"-\" \"curl/8\"";
+        check(LogParser.parseSingle(request + " latency_ms=250", 1).latencyMs() == 250.0, "named trailing latency");
+        check(LogParser.parseSingle(request + " duration=2s", 1).latencyMs() == 2000.0, "trailing duration unit");
+        check(LogParser.parseSingle(request + " 0.250", 1).latencyMs() == null, "bare number has unknown unit");
+        check(LogParser.parseSingle(request + " request_time=0.250", 1).latencyMs() == null,
+                "request_time unit is not guessed");
+
+        LogRecord truncated = LogParser.parseSingle(prefix + "\"GET /cut", 1);
+        check(truncated.timestamp() == null && truncated.fields().isEmpty(), "malformed line stays plain text");
+        LogRecord badDate = LogParser.parseSingle(
+                "10.0.0.1 - - [31/Feb/2026:13:55:36 +0000] \"GET / HTTP/1.1\" 200 1", 1);
+        check(badDate.timestamp() == null && "200".equals(badDate.fields().get("status")), "impossible date");
+    }
+
+    private static void testCliAccessLogSummary() throws IOException {
+        Path tmp = Files.createTempFile("loglens-test-", ".log");
+        try {
+            Files.writeString(tmp, """
+                    10.0.0.1 - - [10/Oct/2026:13:55:36 +0000] "GET /a?x=1 HTTP/1.1" 200 10 "-" "ua"
+                    10.0.0.2 - - [10/Oct/2026:13:55:37 +0000] "GET /a HTTP/1.1" 404 10 "-" "ua"
+                    10.0.0.3 - - [10/Oct/2026:13:55:38 +0000] "GET /b HTTP/1.1" 200 10 "-" "ua"
+                    {"level":"info","msg":"not an access log","status":"999","path":"/json"}
+                    """, StandardCharsets.UTF_8);
+            String json = runCli("summary", tmp.toString(), "--json").output();
+            check(json.contains("\"statusCounts\":{\"200\":2,\"404\":1}"), "json status counts, got: " + json);
+            check(json.contains("\"topPaths\":[{\"path\":\"/a\",\"count\":2},{\"path\":\"/b\",\"count\":1}]"),
+                    "json top paths, got: " + json);
+            String text = runCli("summary", tmp.toString(), "--top", "1").output();
+            check(text.contains("HTTP status: {200=2, 404=1}"), "text status counts, got: " + text);
+            check(text.contains("/a") && !text.contains("  /b"), "--top limits paths, got: " + text);
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 

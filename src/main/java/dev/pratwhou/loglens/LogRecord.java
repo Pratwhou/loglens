@@ -12,7 +12,8 @@ public record LogRecord(
         List<String> rawLines,
         Double latencyMs,
         String traceId,
-        long lineNumber
+        long lineNumber,
+        boolean accessLog
 ) {
     public String normalizedLevel() {
         if (level == null || level.isBlank()) {
